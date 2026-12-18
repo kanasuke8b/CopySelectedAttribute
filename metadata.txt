@@ -1,0 +1,12 @@
+[general]
+name=選択フィーチャ属性コピー
+qgisMinimumVersion=3.16
+description=レイヤーAの選択フィーチャから取得した属性値を、レイヤーBの選択フィーチャへ一括コピーします。
+version=1.0.0
+author=OpenAI
+email=
+about=コピー元・コピー先レイヤーとフィールドを設定し、選択フィーチャ間で属性値をコピーするプラグインです。
+category=Vector
+icon=
+experimental=False
+deprecated=False
