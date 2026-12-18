@@ -1,15 +1,22 @@
 # -*- coding: utf-8 -*-
-from qgis.PyQt.QtCore import QCoreApplication, QSettings, QVariant
-from qgis.PyQt.QtWidgets import QAction, QMessageBox
-from qgis.core import QgsProject, QgsVectorLayer
+from qgis.PyQt.QtCore import QCoreApplication, QSettings
+from qgis.PyQt.QtWidgets import QAction
+from qgis.core import Qgis, QgsProject, QgsVectorLayer
 
 from .copy_selected_attribute_dialog import CopySelectedAttributeDialog
+
+
+MENU_NAME = "&選択フィーチャ属性コピー"
+SETTINGS_PREFIX = "CopySelectedAttribute/"
+# 既定のショートカット（QGISの「設定」→「キーボードショートカット」で変更可能）
+QUICK_RUN_SHORTCUT = "Ctrl+Alt+E"
 
 
 class CopySelectedAttribute:
     def __init__(self, iface):
         self.iface = iface
         self.action = None
+        self.quick_action = None
         self.dialog = None
 
     def tr(self, message):
@@ -20,22 +27,96 @@ class CopySelectedAttribute:
         self.action.setToolTip("選択フィーチャの属性値を別レイヤーへコピー")
         self.action.triggered.connect(self.run)
         self.iface.addToolBarIcon(self.action)
-        self.iface.addPluginToMenu("&選択フィーチャ属性コピー", self.action)
+        self.iface.addPluginToMenu(MENU_NAME, self.action)
+
+        # ダイアログを開かずに前回設定で即実行するアクション
+        self.quick_action = QAction("前回設定で実行", self.iface.mainWindow())
+        self.quick_action.setToolTip(
+            "前回の設定で選択フィーチャ属性コピーを実行（{}）".format(QUICK_RUN_SHORTCUT)
+        )
+        self.quick_action.triggered.connect(self.quick_run)
+        self.iface.registerMainWindowAction(self.quick_action, QUICK_RUN_SHORTCUT)
+        self.iface.addToolBarIcon(self.quick_action)
+        self.iface.addPluginToMenu(MENU_NAME, self.quick_action)
 
     def unload(self):
         if self.action:
             self.iface.removeToolBarIcon(self.action)
-            self.iface.removePluginMenu("&選択フィーチャ属性コピー", self.action)
+            self.iface.removePluginMenu(MENU_NAME, self.action)
             self.action = None
+        if self.quick_action:
+            self.iface.unregisterMainWindowAction(self.quick_action)
+            self.iface.removeToolBarIcon(self.quick_action)
+            self.iface.removePluginMenu(MENU_NAME, self.quick_action)
+            self.quick_action = None
+        if self.dialog:
+            self.dialog.close()
+            self.dialog.deleteLater()
+            self.dialog = None
 
-    def run(self):
+    def _ensure_dialog(self):
         if self.dialog is None:
             self.dialog = CopySelectedAttributeDialog(self.iface.mainWindow())
-        self.dialog.set_copy_callback(self.execute_copy)
+            self.dialog.set_copy_callback(self.run_copy)
+            # ダイアログにフォーカスがある時もショートカットを有効にする
+            self.dialog.addAction(self.quick_action)
+        return self.dialog
+
+    def run(self):
+        self._ensure_dialog()
         self.dialog.refresh_layers()
         self.dialog.show()
         self.dialog.raise_()
         self.dialog.activateWindow()
+
+    def quick_run(self):
+        """ショートカット/ボタンから前回設定で即実行する。"""
+        if self.dialog is not None and self.dialog.isVisible():
+            config = self.dialog.current_config()
+            if config is None:
+                self._push("設定エラー", "レイヤーとフィールドをすべて指定してください。",
+                           Qgis.Warning)
+                return
+            self.dialog.save_config()
+        else:
+            config = self._load_config()
+            if config is None:
+                self._push("設定なし", "初回はダイアログで設定してから実行してください。",
+                           Qgis.Info)
+                self.run()
+                return
+        self.run_copy(*config)
+
+    def _load_config(self):
+        settings = QSettings()
+        project = QgsProject.instance()
+        source_layer = project.mapLayer(
+            settings.value(SETTINGS_PREFIX + "source_layer_id", ""))
+        target_layer = project.mapLayer(
+            settings.value(SETTINGS_PREFIX + "target_layer_id", ""))
+        source_field = settings.value(SETTINGS_PREFIX + "source_field", "")
+        target_field = settings.value(SETTINGS_PREFIX + "target_field", "")
+        if not (source_layer and target_layer and source_field and target_field):
+            return None
+        return source_layer, source_field, target_layer, target_field
+
+    def _push(self, title, message, level, duration=3):
+        self.iface.messageBar().pushMessage(title, message, level=level, duration=duration)
+
+    def run_copy(self, source_layer, source_field, target_layer, target_field):
+        """コピーを実行し、結果をメッセージバーに表示する（クリック不要）。"""
+        try:
+            count = self.execute_copy(source_layer, source_field, target_layer, target_field)
+        except Exception as exc:
+            self._push("処理中止", str(exc).replace("\n", " "), Qgis.Critical, duration=6)
+            return
+        target_layer.triggerRepaint()
+        self._push(
+            "完了",
+            "{} → {}：{}件のフィーチャを更新しました。".format(
+                source_field, target_field, count),
+            Qgis.Success,
+        )
 
     def execute_copy(self, source_layer, source_field, target_layer, target_field):
         # レイヤーとフィールドの事前検証
@@ -101,8 +182,8 @@ class CopySelectedAttribute:
 
         if owns_edit_session:
             if not target_layer.commitChanges():
-                errors = "\\n".join(target_layer.commitErrors())
+                errors = "\n".join(target_layer.commitErrors())
                 target_layer.rollBack()
-                raise RuntimeError("編集内容を保存できませんでした。\\n{}".format(errors))
+                raise RuntimeError("編集内容を保存できませんでした。\n{}".format(errors))
 
         return len(target_ids)
