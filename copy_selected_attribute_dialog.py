@@ -27,12 +27,17 @@ class CopySelectedAttributeDialog(QDialog):
         form.addRow(QLabel("更新フィールド（BB）"), self.target_field_combo)
 
         self.status_label = QLabel(
-            "レイヤーAは1件、レイヤーBは1件以上選択してください。"
+            "レイヤーAは1件、レイヤーBは1件以上選択してください。\n"
+            "設定後は Ctrl+Alt+E（前回設定で実行）でダイアログなしで実行できます。"
         )
         self.status_label.setWordWrap(True)
 
         self.run_button = QPushButton("実行")
         self.close_button = QPushButton("閉じる")
+        # ダイアログ上でEnterを押すと「実行」
+        self.run_button.setDefault(True)
+        self.run_button.setAutoDefault(True)
+        self.close_button.setAutoDefault(False)
         buttons = QDialogButtonBox()
         buttons.addButton(self.run_button, QDialogButtonBox.AcceptRole)
         buttons.addButton(self.close_button, QDialogButtonBox.RejectRole)
@@ -57,9 +62,9 @@ class CopySelectedAttributeDialog(QDialog):
             if isinstance(layer, QgsVectorLayer) and layer.isValid()
         ]
 
-    def _restore_layer(self, combo, setting_key):
-        saved_id = QSettings().value(self.SETTINGS_PREFIX + setting_key, "")
-        index = combo.findData(saved_id)
+    def _restore_combo(self, combo, setting_key):
+        saved = QSettings().value(self.SETTINGS_PREFIX + setting_key, "")
+        index = combo.findData(saved)
         if index >= 0:
             combo.setCurrentIndex(index)
 
@@ -77,10 +82,12 @@ class CopySelectedAttributeDialog(QDialog):
                     combo.setCurrentIndex(idx)
             combo.blockSignals(False)
 
-        self._restore_layer(self.source_layer_combo, "source_layer_id")
-        self._restore_layer(self.target_layer_combo, "target_layer_id")
+        self._restore_combo(self.source_layer_combo, "source_layer_id")
+        self._restore_combo(self.target_layer_combo, "target_layer_id")
         self.refresh_fields(self.source_layer_combo, self.source_field_combo)
         self.refresh_fields(self.target_layer_combo, self.target_field_combo)
+        self._restore_combo(self.source_field_combo, "source_field")
+        self._restore_combo(self.target_field_combo, "target_field")
 
     def _layer_from_combo(self, combo):
         layer_id = combo.currentData()
@@ -100,31 +107,34 @@ class CopySelectedAttributeDialog(QDialog):
                 field_combo.setCurrentIndex(idx)
         field_combo.blockSignals(False)
 
-    def execute(self):
+    def current_config(self):
         source_layer = self._layer_from_combo(self.source_layer_combo)
         target_layer = self._layer_from_combo(self.target_layer_combo)
         source_field = self.source_field_combo.currentData()
         target_field = self.target_field_combo.currentData()
-
         if not source_layer or not target_layer or not source_field or not target_field:
-            QMessageBox.warning(self, "設定エラー", "レイヤーとフィールドをすべて指定してください。")
-            return
+            return None
+        return source_layer, source_field, target_layer, target_field
 
+    def save_config(self):
+        config = self.current_config()
+        if config is None:
+            return
+        source_layer, source_field, target_layer, target_field = config
         settings = QSettings()
         settings.setValue(self.SETTINGS_PREFIX + "source_layer_id", source_layer.id())
         settings.setValue(self.SETTINGS_PREFIX + "target_layer_id", target_layer.id())
+        settings.setValue(self.SETTINGS_PREFIX + "source_field", source_field)
+        settings.setValue(self.SETTINGS_PREFIX + "target_field", target_field)
 
-        plugin = self.parent()
-        # 親ウィンドウからプラグイン本体を取得できないため、ダイアログに設定された処理関数を使用
-        try:
-            count = self.copy_callback(
-                source_layer, source_field, target_layer, target_field
-            )
-            QMessageBox.information(
-                self, "完了", "{}件のフィーチャを更新しました。".format(count)
-            )
-        except Exception as exc:
-            QMessageBox.critical(self, "処理中止", str(exc))
+    def execute(self):
+        config = self.current_config()
+        if config is None:
+            QMessageBox.warning(self, "設定エラー", "レイヤーとフィールドをすべて指定してください。")
+            return
+        self.save_config()
+        # 結果はメッセージバーに表示されるため、OKボタンのクリックは不要
+        self.copy_callback(*config)
 
     def set_copy_callback(self, callback):
         self.copy_callback = callback
